@@ -20,6 +20,10 @@ import subprocess
 import webbrowser
 import urllib.parse
 
+import pyautogui
+import pyperclip
+from pywinauto import Desktop
+
 import pyttsx3
 import speech_recognition as sr
 
@@ -60,7 +64,7 @@ def listen(timeout=None, phrase_limit=8) -> str:
         recognizer.adjust_for_ambient_noise(source, duration=0.3)
         try:
             audio = recognizer.listen(source, timeout=timeout, phrase_time_limit=phrase_limit)
-            return recognizer.recognize_google(audio).lower()
+            return recognizer.recognize_google(audio).strip()
         except (sr.WaitTimeoutError, sr.UnknownValueError):
             return ""
         except sr.RequestError:
@@ -110,32 +114,109 @@ def play_youtube(query: str):
     return f"Looking up {query} on YouTube"
 
 
+def type_text(text: str):
+    """Paste dictated text into the currently focused field."""
+    if not text.strip():
+        return "I didn't hear what you want me to type."
+    pyperclip.copy(text)
+    pyautogui.hotkey("ctrl", "v")
+    return "Typed it."
+
+
+def move_mouse(target: str):
+    """Move the pointer to a named screen corner/center or spoken x,y coordinates."""
+    target = target.strip().lower()
+    width, height = pyautogui.size()
+    positions = {
+        "top left": (5, 5), "upper left": (5, 5),
+        "top right": (width - 5, 5), "upper right": (width - 5, 5),
+        "bottom left": (5, height - 5), "lower left": (5, height - 5),
+        "bottom right": (width - 5, height - 5), "lower right": (width - 5, height - 5),
+        "center": (width // 2, height // 2), "middle": (width // 2, height // 2),
+    }
+    if target in positions:
+        x, y = positions[target]
+    else:
+        match = re.fullmatch(r"\s*(\d{1,5})\s*(?:,|and| )\s*(\d{1,5})\s*", target)
+        if not match:
+            return "Tell me a screen corner, center, or coordinates like 800, 450."
+        x, y = int(match.group(1)), int(match.group(2))
+        if x >= width or y >= height:
+            return f"Those coordinates are outside your {width} by {height} screen."
+    pyautogui.moveTo(x, y, duration=0.25)
+    return f"Moving the mouse to {x}, {y}."
+
+
+def click_element(target: str, double: bool = False):
+    """Find a visible Windows UI Automation control by its accessible name and click it."""
+    wanted = re.sub(r"\s+", " ", target.strip()).casefold()
+    if not wanted:
+        return "Tell me what you want me to click."
+    supported = {"Button", "Text", "Edit", "TabItem", "MenuItem", "Hyperlink",
+                 "ListItem", "TreeItem", "ComboBox", "CheckBox", "RadioButton"}
+    matches = []
+    try:
+        desktop = Desktop(backend="uia")
+        for window in desktop.windows():
+            try:
+                for control in window.descendants():
+                    info = control.element_info
+                    name = re.sub(r"\s+", " ", (info.name or "").strip()).casefold()
+                    if not name or info.control_type not in supported:
+                        continue
+                    if not info.visible or not info.enabled:
+                        continue
+                    if name == wanted:
+                        matches.append((0, control))
+                    elif wanted in name:
+                        matches.append((1, control))
+            except Exception:
+                continue
+    except Exception:
+        return "I couldn't inspect the screen. Try running Jarvis again."
+    if not matches:
+        return f"I couldn't find a visible button or control named {target}."
+    matches.sort(key=lambda item: item[0])
+    try:
+        matches[0][1].click_input(double=double)
+        return f"{'Double-clicked' if double else 'Clicked'} {target}."
+    except Exception:
+        return f"I found {target}, but Windows wouldn't let me click it."
+
+
 # Only these actions can ever run. The AI picks from this list; it can't run arbitrary commands.
 ACTIONS = {
     "open_app": open_app,
     "close_app": close_app,
     "search_web": search_web,
     "play_youtube": play_youtube,
+    "type_text": type_text,
+    "click_element": click_element,
+    "double_click_element": lambda target: click_element(target, double=True),
+    "move_mouse": move_mouse,
 }
 
 
 # ---- Understanding commands ---------------------------------------------------
 def simple_parse(text: str):
     """Fast offline rules for common phrases."""
-    m = re.match(r"(open|launch|start)\s+(.+)", text)
-    if m:
-        return {"action": "open_app", "arg": m.group(2)}
-    m = re.match(r"(close|quit|exit|kill)\s+(.+)", text)
-    if m:
-        return {"action": "close_app", "arg": m.group(2)}
-    m = re.match(r"(search( for)?|google)\s+(.+)", text)
-    if m:
-        return {"action": "search_web", "arg": m.group(3)}
-    m = re.match(r"play\s+(.+)", text)
-    if m:
-        return {"action": "play_youtube", "arg": m.group(1)}
+    cleaned = text.strip()
+    patterns = [
+        (r"type\s+(.+)", "type_text"),
+        (r"double[- ]click(?: on)?\s+(.+)", "double_click_element"),
+        (r"click(?: on)?\s+(.+)", "click_element"),
+        (r"(?:move|move the) mouse to\s+(.+)", "move_mouse"),
+        (r"(open|launch|start)\s+(.+)", "open_app"),
+        (r"(close|quit|exit|kill)\s+(.+)", "close_app"),
+        (r"(search( for)?|google)\s+(.+)", "search_web"),
+        (r"play\s+(.+)", "play_youtube"),
+    ]
+    for pattern, action in patterns:
+        match = re.match(pattern, cleaned, re.I | re.S)
+        if match:
+            group = 2 if action in ("open_app", "close_app") else 3 if action == "search_web" else 1
+            return {"action": action, "arg": match.group(group)}
     return None
-
 
 def ai_parse(text: str):
     """Use Claude to turn free-form speech into one of the allowed actions (optional)."""
@@ -183,11 +264,11 @@ def main():
         heard = listen()
         if WAKE_WORD not in heard:
             continue
-        command = heard.split(WAKE_WORD, 1)[1].strip(" ,.")
+        command = heard[heard.lower().find(WAKE_WORD) + len(WAKE_WORD):].strip(" ,.")
         if not command:
             speak("Yes?")
             command = listen(timeout=6)
-        if command in ("stop", "shut down", "goodbye", "exit"):
+        if command.lower() in ("stop", "shut down", "goodbye", "exit"):
             speak("Goodbye.")
             break
         if command:
