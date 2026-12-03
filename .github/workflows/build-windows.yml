@@ -32,7 +32,7 @@ jobs:
 
       - name: Build executable
         run: |
-          pyinstaller --noconfirm --clean --onefile --console --name Jarvis --collect-all speech_recognition --collect-all pyttsx3 --collect-all AppOpener jarvis.py
+          pyinstaller --noconfirm --clean --onefile --console --name Jarvis --collect-all speech_recognition --collect-all pyttsx3 --collect-all AppOpener --collect-all pyautogui --collect-all pyperclip --collect-all pywinauto jarvis.py
 
       - name: Package executable
         run: |
