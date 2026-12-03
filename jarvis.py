@@ -272,45 +272,97 @@ def move_mouse(target: str):
     return f"Moving the mouse to {x}, {y}."
 
 
+def get_foreground_window():
+    """Return the currently focused top-level window, if available."""
+    try:
+        import ctypes
+        hwnd = ctypes.windll.user32.GetForegroundWindow()
+        if hwnd:
+            return Desktop(backend="uia").window(handle=hwnd)
+    except Exception:
+        pass
+    return None
+
+
+def inspect_screen():
+    """Read accessible control labels from the active window."""
+    window = get_foreground_window()
+    if window is None:
+        return "I couldn't read the active window."
+    try:
+        title = window.window_text().strip() or "the active window"
+        labels = []
+        for control in window.descendants():
+            try:
+                info = control.element_info
+                label = (info.name or "").strip()
+                if label and info.visible and info.enabled and info.control_type in {
+                    "Button", "Text", "Edit", "TabItem", "MenuItem", "Hyperlink",
+                    "ListItem", "TreeItem", "ComboBox", "CheckBox", "RadioButton"
+                }:
+                    if label not in labels:
+                        labels.append(label)
+                if len(labels) >= 25:
+                    break
+            except Exception:
+                continue
+        if not labels:
+            return f"I'm looking at {title}, but Windows isn't exposing readable controls."
+        return f"On {title}, I can see: " + ", ".join(labels[:18])
+    except Exception:
+        return "I couldn't inspect the active window."
+
+
 def click_element(target: str, double: bool = False):
-    """Find a visible Windows UI Automation control by its accessible name and click it."""
+    """Find a visible accessible control, move the real pointer to it, and click."""
     wanted = re.sub(r"\s+", " ", target.strip()).casefold()
     aliases = {"my dms": "direct messages", "dms": "direct messages", "dm's": "direct messages",
                "my direct messages": "direct messages"}
     wanted = aliases.get(wanted, wanted)
     if not wanted:
         return "Tell me what you want me to click."
+
+    window = get_foreground_window()
+    if window is None:
+        return "I couldn't identify the active window."
     supported = {"Button", "Text", "Edit", "TabItem", "MenuItem", "Hyperlink",
                  "ListItem", "TreeItem", "ComboBox", "CheckBox", "RadioButton"}
     matches = []
     try:
-        desktop = Desktop(backend="uia")
-        for window in desktop.windows():
+        for control in window.descendants():
             try:
-                for control in window.descendants():
-                    info = control.element_info
-                    name = re.sub(r"\s+", " ", (info.name or "").strip()).casefold()
-                    if not name or info.control_type not in supported:
-                        continue
-                    if not info.visible or not info.enabled:
-                        continue
-                    if name == wanted:
-                        matches.append((0, control))
-                    elif wanted in name:
-                        matches.append((1, control))
+                info = control.element_info
+                name = re.sub(r"\s+", " ", (info.name or "").strip()).casefold()
+                if not name or info.control_type not in supported:
+                    continue
+                if not info.visible or not info.enabled:
+                    continue
+                if name == wanted:
+                    matches.append((0, control))
+                elif wanted in name:
+                    matches.append((1, control))
             except Exception:
                 continue
     except Exception:
-        return "I couldn't inspect the screen. Try running Jarvis again."
+        return "I couldn't inspect the active window."
+
     if not matches:
-        return f"I couldn't find a visible button or control named {target}."
+        return f"I couldn't find {target} in the active window."
     matches.sort(key=lambda item: item[0])
     try:
-        matches[0][1].click_input(double=double)
+        rect = matches[0][1].rectangle()
+        if rect.width() <= 0 or rect.height() <= 0:
+            return f"I found {target}, but it doesn't have a clickable screen position."
+        x = (rect.left + rect.right) // 2
+        y = (rect.top + rect.bottom) // 2
+        pyautogui.moveTo(x, y, duration=0.25)
+        if double:
+            pyautogui.doubleClick(x, y, interval=0.12)
+        else:
+            pyautogui.click(x, y)
         return f"{'Double-clicked' if double else 'Clicked'} {target}."
     except Exception:
-        return f"I found {target}, but Windows wouldn't let me click it."
-
+        return f"I found {target}, but couldn't move the mouse and click it."
 
 # Only these actions can ever run. The AI picks from this list; it can't run arbitrary commands.
 ACTIONS = {
@@ -323,6 +375,7 @@ ACTIONS = {
     "click_element": click_element,
     "double_click_element": lambda target: click_element(target, double=True),
     "move_mouse": move_mouse,
+    "inspect_screen": lambda _: inspect_screen(),
 }
 
 
@@ -331,6 +384,7 @@ def simple_parse(text: str):
     """Fast offline rules for common phrases."""
     cleaned = text.strip()
     patterns = [
+        (r"(?:what(?:'s| is) on my screen|read my screen|look at my screen)", "inspect_screen"),
         (r"type\s+(.+)", "type_text"),
         (r"double[- ]click(?: on)?\s+(.+)", "double_click_element"),
         (r"click(?: on)?\s+(.+)", "click_element"),
