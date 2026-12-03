@@ -14,6 +14,8 @@ Run:
 """
 
 import json
+import base64
+import io
 import os
 import re
 import subprocess
@@ -391,6 +393,80 @@ def inspect_screen():
     )[:900]
 
 
+def find_visual_target(target: str):
+    """
+    Ask the vision model to locate a visible UI target.
+    The screenshot is encoded in memory and is never written to disk.
+    """
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return None, "Visual recognition needs ANTHROPIC_API_KEY to be configured."
+
+    screenshot_buffer = io.BytesIO()
+    try:
+        screenshot = pyautogui.screenshot()
+        screenshot_size = screenshot.size
+        screenshot.convert("RGB").save(screenshot_buffer, format="JPEG", quality=82, optimize=True)
+        image_data = base64.b64encode(screenshot_buffer.getvalue()).decode("ascii")
+    except Exception as exc:
+        return None, f"I couldn't capture the screen: {exc}"
+    finally:
+        screenshot_buffer.close()
+
+    try:
+        import anthropic
+        client = anthropic.Anthropic()
+        response = client.messages.create(
+            model=os.environ.get("JARVIS_VISION_MODEL", "claude-sonnet-5-5"),
+            max_tokens=180,
+            system=(
+                "You locate visible user-interface targets in screenshots. "
+                "Return JSON only with keys found, x, y, confidence. "
+                "x and y must be the pixel coordinates of the CENTER of the requested target "
+                "in the ORIGINAL image dimensions. If absent or ambiguous, return "
+                '{"found":false,"x":0,"y":0,"confidence":0}. '
+                "Only identify UI controls; do not infer hidden controls."
+            ),
+            messages=[{
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "image/jpeg",
+                            "data": image_data,
+                        },
+                    },
+                    {
+                        "type": "text",
+                        "text": (
+                            f"Find the visible UI element described as: {target!r}. "
+                            f"The screenshot dimensions are {screenshot_size[0]} by {screenshot_size[1]} pixels. "
+                            "Return its center point, or found=false if you cannot identify it confidently."
+                        ),
+                    },
+                ],
+            }],
+        )
+        raw = next((block.text for block in response.content if getattr(block, "type", "") == "text"), "")
+        match = re.search(r"\{.*\}", raw, re.S)
+        if not match:
+            return None, "The vision service didn't return usable coordinates."
+        result = json.loads(match.group(0))
+        if not result.get("found") or float(result.get("confidence", 0)) < 0.65:
+            return None, "I couldn't confidently locate that visual target."
+        x, y = int(result["x"]), int(result["y"])
+        if not (0 <= x < screenshot_size[0] and 0 <= y < screenshot_size[1]):
+            return None, "The vision service returned coordinates outside the screen."
+        return (x, y), None
+    except Exception as exc:
+        return None, f"Visual recognition failed: {exc}"
+    finally:
+        # Drop the in-memory image data as soon as the request finishes.
+        image_data = None
+        screenshot = None
+
+
 def click_element(target: str, double: bool = False):
     """Find a visible accessible control, move the real pointer to it, and click."""
     wanted = re.sub(r"\s+", " ", target.strip()).casefold()
@@ -445,7 +521,19 @@ def click_element(target: str, double: bool = False):
             else:
                 pyautogui.click(x, y)
             return f"Clicked {target} using live screen reading."
-        return f"I couldn't find {target} on the screen. Try the exact words shown."
+        # Last resort: use vision for graphical controls/icons that OCR cannot read.
+        point, vision_error = find_visual_target(target)
+        if point:
+            x, y = point
+            pyautogui.moveTo(x, y, duration=0.08)
+            if double:
+                pyautogui.doubleClick(x, y, interval=0.08)
+            else:
+                pyautogui.click(x, y)
+            return f"Clicked {target} using visual recognition."
+        if vision_error and "ANTHROPIC_API_KEY" not in vision_error:
+            print(f"Jarvis vision: {vision_error}")
+        return f"I couldn't find {target}. {vision_error or 'Try describing the visible control more specifically.'}"
     matches.sort(key=lambda item: item[0])
     try:
         rect = matches[0][1].rectangle()
