@@ -200,6 +200,9 @@ def move_mouse(target: str):
 def click_element(target: str, double: bool = False):
     """Find a visible Windows UI Automation control by its accessible name and click it."""
     wanted = re.sub(r"\s+", " ", target.strip()).casefold()
+    aliases = {"my dms": "direct messages", "dms": "direct messages", "dm's": "direct messages",
+               "my direct messages": "direct messages"}
+    wanted = aliases.get(wanted, wanted)
     if not wanted:
         return "Tell me what you want me to click."
     supported = {"Button", "Text", "Edit", "TabItem", "MenuItem", "Hyperlink",
@@ -256,6 +259,7 @@ def simple_parse(text: str):
         (r"double[- ]click(?: on)?\s+(.+)", "double_click_element"),
         (r"click(?: on)?\s+(.+)", "click_element"),
         (r"(?:move|move the) mouse to\s+(.+)", "move_mouse"),
+        (r"(?:go to|navigate to|switch to|show me)\s+(.+)", "click_element"),
         (r"(open|launch|start)\s+(.+)", "open_app"),
         (r"(close|quit|exit|kill)\s+(.+)", "close_app"),
         (r"(search( for)?|google)\s+(.+)", "search_web"),
@@ -296,7 +300,7 @@ def ai_parse(text: str):
 def handle(text: str):
     # Split simple spoken sequences into steps, e.g. "open Discord and go to my DMs".
     # Only treat it as a chain when every piece matches a known offline command.
-    parts = re.split(r"\\s+and\\s+", text.strip(), flags=re.I)
+    parts = re.split(r"\s+and\s+", text.strip(), flags=re.I)
     commands = [simple_parse(part) for part in parts]
     if len(parts) > 1 and all(commands):
         for index, cmd in enumerate(commands):
