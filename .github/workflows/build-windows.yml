@@ -1,0 +1,61 @@
+name: Build Jarvis for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "jarvis.py"
+      - "requirements.txt"
+      - ".github/workflows/build-windows.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Build executable
+        run: |
+          pyinstaller --noconfirm --clean --onefile --console --name Jarvis --collect-all speech_recognition --collect-all pyttsx3 --collect-all AppOpener jarvis.py
+
+      - name: Package executable
+        run: |
+          New-Item -ItemType Directory -Force -Path package
+          Copy-Item dist/Jarvis.exe package/Jarvis.exe
+          @"
+          JARVIS - Windows Voice Assistant
+
+          1. Extract this ZIP.
+          2. Double-click Jarvis.exe.
+          3. Allow microphone access if Windows asks.
+          4. Say: "Jarvis, open Minecraft."
+
+          Notes:
+          - Internet is required for Google's speech recognition.
+          - The optional Claude AI mode requires an ANTHROPIC_API_KEY environment variable.
+          - If an app cannot be found, add its full executable path to CUSTOM_APPS in jarvis.py and rebuild.
+          "@ | Set-Content package/README.txt
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Jarvis-Windows
+          path: package/*
+          if-no-files-found: error
+          retention-days: 30
