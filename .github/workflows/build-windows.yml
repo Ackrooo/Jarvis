@@ -48,7 +48,10 @@ jobs:
 
           Notes:
           - Internet is required for Google's speech recognition.
-          - The optional Claude AI mode requires an ANTHROPIC_API_KEY environment variable.
+          - The optional Claude AI and visual screen recognition require an ANTHROPIC_API_KEY environment variable.
+          - Visual recognition sends a screenshot only when a click target cannot be found by local OCR/accessibility.
+          - Screenshots are encoded in memory and are not saved as local image files. The vision provider's API data-retention policy still applies.
+          - Set ANTHROPIC_API_KEY in Windows Environment Variables before launching Jarvis to enable visual recognition.
           - If an app cannot be found, add its full executable path to CUSTOM_APPS in jarvis.py and rebuild.
           "@ | Set-Content package/README.txt
 
