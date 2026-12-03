@@ -327,7 +327,8 @@ def simple_parse(text: str):
         (r"(open|launch|start)\s+(.+)", "open_app"),
         (r"(close|quit|exit|kill)\s+(.+)", "close_app"),
         (r"(search( for)?|google)\s+(.+)", "search_web"),
-        (r"play\s+(.+)", "play_youtube"),
+        (r"play\s+(.+?)\s+on\s+youtube", "play_youtube"),
+        (r"play\s+(.+)", "play_spotify"),
     ]
     for pattern, action in patterns:
         match = re.match(pattern, cleaned, re.I | re.S)
