@@ -20,6 +20,7 @@ import subprocess
 import webbrowser
 import urllib.parse
 import time
+import threading
 import psutil
 
 import pyautogui
@@ -28,6 +29,17 @@ from pywinauto import Desktop
 
 import pyttsx3
 import speech_recognition as sr
+
+try:
+    import screen_ocr
+    SCREEN_OCR_AVAILABLE = True
+except ImportError:
+    screen_ocr = None
+    SCREEN_OCR_AVAILABLE = False
+
+screen_reader = None
+screen_contents = None
+screen_contents_lock = threading.Lock()
 
 try:
     from AppOpener import open as open_app_by_name
@@ -61,9 +73,8 @@ def speak(text: str):
 
 
 def listen(timeout=None, phrase_limit=8) -> str:
-    """Listen on the mic and return lowercase text ('' if nothing understood)."""
+    """Listen on the mic. Ambient noise is calibrated once at startup."""
     with sr.Microphone() as source:
-        recognizer.adjust_for_ambient_noise(source, duration=0.3)
         try:
             audio = recognizer.listen(source, timeout=timeout, phrase_time_limit=phrase_limit)
             return recognizer.recognize_google(audio).strip()
@@ -313,6 +324,73 @@ def inspect_screen():
         return "I couldn't inspect the active window."
 
 
+def start_screen_monitor():
+    """Continuously OCR the local screen and cache text/coordinates for fast clicks."""
+    global screen_reader
+    if not SCREEN_OCR_AVAILABLE:
+        print("Screen OCR unavailable; using Windows accessibility controls only.")
+        return
+    try:
+        # WinRT OCR is local to this PC. A single background worker refreshes the cache.
+        screen_reader = screen_ocr.Reader.create_fast_reader(resize_factor=1)
+    except Exception as exc:
+        print(f"Screen OCR could not start: {exc}")
+        return
+
+    def monitor():
+        global screen_contents
+        while True:
+            try:
+                result = screen_reader.read_screen()
+                with screen_contents_lock:
+                    screen_contents = result
+            except Exception as exc:
+                print(f"Screen scan hiccup: {exc}")
+                time.sleep(1.0)
+            else:
+                time.sleep(0.65)
+
+    threading.Thread(target=monitor, name="JarvisScreenMonitor", daemon=True).start()
+    print("Live screen reading is on (processed locally; no screenshots are uploaded).")
+
+
+def find_screen_text(target: str):
+    """Find the closest OCR match to the current mouse position."""
+    with screen_contents_lock:
+        contents = screen_contents
+    if contents is None:
+        return None
+    try:
+        matches = contents.find_matching_words(target)
+        if not matches:
+            return None
+        mouse_x, mouse_y = pyautogui.position()
+        def distance(words):
+            x = (words[0].left + words[-1].right) / 2
+            y = (words[0].top + words[-1].bottom) / 2
+            return (x - mouse_x) ** 2 + (y - mouse_y) ** 2
+        words = min(matches, key=distance)
+        x = (words[0].left + words[-1].right) // 2
+        y = (words[0].top + words[-1].bottom) // 2
+        return x, y
+    except Exception:
+        return None
+
+
+def inspect_screen():
+    """Describe text currently visible in the live screen cache."""
+    with screen_contents_lock:
+        contents = screen_contents
+    if contents is None:
+        return "I'm starting the screen reader. Try again in a second."
+    visible_text = contents.as_string().strip()
+    if not visible_text:
+        return "I can see the screen, but I couldn't read any text on it."
+    return "I can read this on your screen: " + " | ".join(
+        line.strip() for line in visible_text.splitlines() if line.strip()
+    )[:900]
+
+
 def click_element(target: str, double: bool = False):
     """Find a visible accessible control, move the real pointer to it, and click."""
     wanted = re.sub(r"\s+", " ", target.strip()).casefold()
@@ -347,7 +425,16 @@ def click_element(target: str, double: bool = False):
         return "I couldn't inspect the active window."
 
     if not matches:
-        return f"I couldn't find {target} in the active window."
+        point = find_screen_text(target)
+        if point:
+            x, y = point
+            pyautogui.moveTo(x, y, duration=0.08)
+            if double:
+                pyautogui.doubleClick(x, y, interval=0.08)
+            else:
+                pyautogui.click(x, y)
+            return f"Clicked {target} using live screen reading."
+        return f"I couldn't find {target} on the screen. Try the exact words shown."
     matches.sort(key=lambda item: item[0])
     try:
         rect = matches[0][1].rectangle()
@@ -461,6 +548,13 @@ def handle(text: str):
 
 # ---- Main loop ------------------------------------------------------------------
 def main():
+    print("Calibrating microphone...")
+    try:
+        with sr.Microphone() as source:
+            recognizer.adjust_for_ambient_noise(source, duration=0.25)
+    except Exception as exc:
+        print(f"Microphone calibration warning: {exc}")
+    start_screen_monitor()
     speak("Jarvis online.")
     print(f'Say "{WAKE_WORD}" followed by a command. Ctrl+C to quit.')
     while True:
