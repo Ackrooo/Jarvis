@@ -399,9 +399,10 @@ def main():
     print(f'Say "{WAKE_WORD}" followed by a command. Ctrl+C to quit.')
     while True:
         heard = listen()
-        if WAKE_WORD not in heard:
+        wake_index = heard.casefold().find(WAKE_WORD.casefold())
+        if wake_index < 0:
             continue
-        command = heard[heard.lower().find(WAKE_WORD) + len(WAKE_WORD):].strip(" ,.")
+        command = heard[wake_index + len(WAKE_WORD):].strip(" ,.")
         if not command:
             speak("Yes?")
             command = listen(timeout=6)
