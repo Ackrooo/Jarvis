@@ -19,6 +19,8 @@ import re
 import subprocess
 import webbrowser
 import urllib.parse
+import time
+import psutil
 
 import pyautogui
 import pyperclip
@@ -73,8 +75,48 @@ def listen(timeout=None, phrase_limit=8) -> str:
 
 
 # ---- Actions ----------------------------------------------------------------
+def focus_existing_window(name: str):
+    """Bring an already-running app window forward instead of launching a duplicate."""
+    aliases = {
+        "discord": {"discord.exe"},
+        "chrome": {"chrome.exe"},
+        "google chrome": {"chrome.exe"},
+        "spotify": {"spotify.exe"},
+        "steam": {"steam.exe"},
+        "file explorer": {"explorer.exe"},
+        "explorer": {"explorer.exe"},
+        "minecraft": {"javaw.exe", "minecraft.windows.exe", "minecraft.exe"},
+        "minecraft launcher": {"minecraftlauncher.exe"},
+    }
+    wanted = name.casefold().strip()
+    process_names = aliases.get(wanted, {wanted.replace(" ", "") + ".exe"})
+    try:
+        desktop = Desktop(backend="uia")
+        for window in desktop.windows():
+            try:
+                if not window.is_visible():
+                    continue
+                process = psutil.Process(window.process_id())
+                if process.name().casefold() not in process_names:
+                    continue
+                try:
+                    if window.is_minimized():
+                        window.restore()
+                except Exception:
+                    pass
+                window.set_focus()
+                return True
+            except (psutil.Error, Exception):
+                continue
+    except Exception:
+        pass
+    return False
+
+
 def open_app(name: str):
     name = name.strip().lower()
+    # Websites are opened in the user's default browser. For desktop apps, focus
+    # the existing process/window first so repeated commands do not spawn copies.
     if name in WEBSITES:
         webbrowser.open(WEBSITES[name])
         return f"Opening {name}"
@@ -84,15 +126,23 @@ def open_app(name: str):
             webbrowser.open(target)
         else:
             subprocess.Popen(target, shell=True)
+        time.sleep(1.0)
+        focus_existing_window(name)
         return f"Opening {name}"
+    if focus_existing_window(name):
+        return f"Bringing {name} to the front"
     if open_app_by_name:
         try:
             open_app_by_name(name, match_closest=True, throw_error=True, output=False)
+            time.sleep(1.2)
+            focus_existing_window(name)
             return f"Opening {name}"
         except Exception:
             pass
     try:  # last resort: Windows start menu / PATH lookup
         subprocess.Popen(f'start "" "{name}"', shell=True)
+        time.sleep(1.2)
+        focus_existing_window(name)
         return f"Trying to open {name}"
     except Exception:
         return f"I couldn't find {name}"
@@ -244,6 +294,24 @@ def ai_parse(text: str):
 
 
 def handle(text: str):
+    # Split simple spoken sequences into steps, e.g. "open Discord and go to my DMs".
+    # Only treat it as a chain when every piece matches a known offline command.
+    parts = re.split(r"\\s+and\\s+", text.strip(), flags=re.I)
+    commands = [simple_parse(part) for part in parts]
+    if len(parts) > 1 and all(commands):
+        for index, cmd in enumerate(commands):
+            if index:
+                time.sleep(0.8)
+            if cmd["action"] in ACTIONS:
+                result = ACTIONS[cmd["action"]](cmd["arg"])
+                speak(result)
+                if cmd["action"] == "open_app":
+                    time.sleep(1.5)
+            else:
+                speak("I can't do that yet.")
+                return
+        return
+
     cmd = simple_parse(text) or ai_parse(text)
     if not cmd:
         speak("Sorry, I didn't get that.")
