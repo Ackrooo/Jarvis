@@ -489,7 +489,13 @@ def click_element(target: str, double: bool = False):
 
     window = get_foreground_window()
     if window is None:
-        return "I couldn't identify the active window."
+        point, vision_error = find_visual_target(target)
+        if point:
+            x, y = point
+            pyautogui.moveTo(x, y, duration=0.08)
+            pyautogui.doubleClick(x, y, interval=0.08) if double else pyautogui.click(x, y)
+            return f"Clicked {target} using visual recognition."
+        return f"I couldn't identify the active window. {vision_error or ''}".strip()
     supported = {"Button", "Text", "Edit", "TabItem", "MenuItem", "Hyperlink",
                  "ListItem", "TreeItem", "ComboBox", "CheckBox", "RadioButton"}
     matches = []
