@@ -165,67 +165,79 @@ def play_youtube(query: str):
 
 
 def play_spotify(query: str):
-    """Open Spotify, search for a track, and try to start the matching result."""
+    """Search Spotify and start the matching track when its result is exposed to Windows."""
     query = query.strip()
     if not query:
         return "Tell me which song you want to play."
 
-    # Launch Spotify only when it isn't already running.
     if not focus_existing_window("spotify"):
+        launched = False
         if open_app_by_name:
             try:
                 open_app_by_name("Spotify", match_closest=True, throw_error=True, output=False)
+                launched = True
             except Exception:
                 pass
-        time.sleep(2.5)
-        if not focus_existing_window("spotify"):
+        if not launched:
             try:
                 os.startfile("spotify:")
+                launched = True
             except Exception:
                 pass
-            time.sleep(3.0)
+        if not launched:
+            return "I couldn't open Spotify. Make sure the Spotify desktop app is installed."
+        time.sleep(5.0)
 
-    focus_existing_window("spotify")
-    # Spotify's URI scheme opens its in-app search for the requested track.
-    search_uri = "spotify:search:" + urllib.parse.quote(query, safe="")
+    if not focus_existing_window("spotify"):
+        return "Spotify didn't open. Make sure the desktop app is installed and signed in."
+
     try:
-        os.startfile(search_uri)
+        pyautogui.hotkey("ctrl", "k")
+        time.sleep(0.4)
+        pyperclip.copy(query)
+        pyautogui.hotkey("ctrl", "v")
+        pyautogui.press("enter")
     except Exception:
-        webbrowser.open(search_uri)
+        search_uri = "spotify:search:" + urllib.parse.quote(query, safe="")
+        try:
+            os.startfile(search_uri)
+        except Exception:
+            webbrowser.open(search_uri)
+
     time.sleep(4.0)
     focus_existing_window("spotify")
 
-    # Spotify exposes track rows to Windows UI Automation on some versions.
-    # Prefer a result containing the full query, then a title/artist fragment.
-    terms = [part.casefold() for part in re.split(r"\\s+by\\s+", query, flags=re.I) if part.strip()]
+    terms = [part.strip().casefold() for part in re.split(r"\s+by\s+", query, flags=re.I) if part.strip()]
+    candidates = []
     try:
         desktop = Desktop(backend="uia")
-        candidates = []
         for window in desktop.windows():
             try:
                 if psutil.Process(window.process_id()).name().casefold() != "spotify.exe":
                     continue
                 for control in window.descendants():
-                    info = control.element_info
-                    label = (info.name or "").strip().casefold()
-                    if not label or not info.visible or not info.enabled:
+                    try:
+                        info = control.element_info
+                        label = (info.name or "").strip().casefold()
+                        if not label or not info.visible or not info.enabled:
+                            continue
+                        if info.control_type not in {"ListItem", "DataItem", "Text", "Button"}:
+                            continue
+                        score = sum(1 for term in terms if term in label)
+                        if score:
+                            candidates.append((score, len(label), control))
+                    except Exception:
                         continue
-                    if info.control_type not in {"ListItem", "DataItem", "Text", "Button"}:
-                        continue
-                    score = sum(1 for term in terms if term in label)
-                    if score:
-                        candidates.append((score, control))
             except Exception:
                 continue
         if candidates:
-            candidates.sort(key=lambda item: item[0], reverse=True)
-            candidates[0][1].click_input(double=True)
-            return f"Playing {query} on Spotify."
+            candidates.sort(key=lambda item: (-item[0], item[1]))
+            candidates[0][2].click_input(double=True)
+            return f"Started {query} on Spotify."
     except Exception:
         pass
 
-    return f"I opened Spotify and searched for {query}. I couldn't identify the track result automatically, so it may need a click."
-
+    return f"Spotify searched for {query}, but I couldn't read its result list to start playback automatically. Check that Spotify is open and try again."
 
 def type_text(text: str):
     """Paste dictated text into the currently focused field."""
