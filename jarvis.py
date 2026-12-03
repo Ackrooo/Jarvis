@@ -399,7 +399,7 @@ def simple_parse(text: str):
     for pattern, action in patterns:
         match = re.match(pattern, cleaned, re.I | re.S)
         if match:
-            group = 2 if action in ("open_app", "close_app") else 3 if action == "search_web" else 1
+            group = 0 if action == "inspect_screen" else 2 if action in ("open_app", "close_app") else 3 if action == "search_web" else 1
             return {"action": action, "arg": match.group(group)}
     return None
 
