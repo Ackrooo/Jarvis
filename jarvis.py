@@ -400,6 +400,17 @@ def click_element(target: str, double: bool = False):
     if not wanted:
         return "Tell me what you want me to click."
 
+    # Search the continuously refreshed full-screen OCR cache first for a fast physical click.
+    point = find_screen_text(target)
+    if point:
+        x, y = point
+        pyautogui.moveTo(x, y, duration=0.06)
+        if double:
+            pyautogui.doubleClick(x, y, interval=0.07)
+        else:
+            pyautogui.click(x, y)
+        return f"Clicked {target} using live screen reading."
+
     window = get_foreground_window()
     if window is None:
         return "I couldn't identify the active window."
