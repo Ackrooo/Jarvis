@@ -164,6 +164,69 @@ def play_youtube(query: str):
     return f"Looking up {query} on YouTube"
 
 
+def play_spotify(query: str):
+    """Open Spotify, search for a track, and try to start the matching result."""
+    query = query.strip()
+    if not query:
+        return "Tell me which song you want to play."
+
+    # Launch Spotify only when it isn't already running.
+    if not focus_existing_window("spotify"):
+        if open_app_by_name:
+            try:
+                open_app_by_name("Spotify", match_closest=True, throw_error=True, output=False)
+            except Exception:
+                pass
+        time.sleep(2.5)
+        if not focus_existing_window("spotify"):
+            try:
+                os.startfile("spotify:")
+            except Exception:
+                pass
+            time.sleep(3.0)
+
+    focus_existing_window("spotify")
+    # Spotify's URI scheme opens its in-app search for the requested track.
+    search_uri = "spotify:search:" + urllib.parse.quote(query, safe="")
+    try:
+        os.startfile(search_uri)
+    except Exception:
+        webbrowser.open(search_uri)
+    time.sleep(4.0)
+    focus_existing_window("spotify")
+
+    # Spotify exposes track rows to Windows UI Automation on some versions.
+    # Prefer a result containing the full query, then a title/artist fragment.
+    terms = [part.casefold() for part in re.split(r"\\s+by\\s+", query, flags=re.I) if part.strip()]
+    try:
+        desktop = Desktop(backend="uia")
+        candidates = []
+        for window in desktop.windows():
+            try:
+                if psutil.Process(window.process_id()).name().casefold() != "spotify.exe":
+                    continue
+                for control in window.descendants():
+                    info = control.element_info
+                    label = (info.name or "").strip().casefold()
+                    if not label or not info.visible or not info.enabled:
+                        continue
+                    if info.control_type not in {"ListItem", "DataItem", "Text", "Button"}:
+                        continue
+                    score = sum(1 for term in terms if term in label)
+                    if score:
+                        candidates.append((score, control))
+            except Exception:
+                continue
+        if candidates:
+            candidates.sort(key=lambda item: item[0], reverse=True)
+            candidates[0][1].click_input(double=True)
+            return f"Playing {query} on Spotify."
+    except Exception:
+        pass
+
+    return f"I opened Spotify and searched for {query}. I couldn't identify the track result automatically, so it may need a click."
+
+
 def type_text(text: str):
     """Paste dictated text into the currently focused field."""
     if not text.strip():
@@ -243,6 +306,7 @@ ACTIONS = {
     "close_app": close_app,
     "search_web": search_web,
     "play_youtube": play_youtube,
+    "play_spotify": play_spotify,
     "type_text": type_text,
     "click_element": click_element,
     "double_click_element": lambda target: click_element(target, double=True),
